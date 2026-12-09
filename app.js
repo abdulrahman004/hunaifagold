@@ -6,6 +6,35 @@ const dateText=d=>new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',y
 const compactDate=d=>new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',year:'2-digit'}).format(new Date(d+'T12:00:00Z'));
 function savedDetails(){try{const s=JSON.parse(localStorage.getItem(key));if(s&&[18,22,24].includes(Number(s.karat))&&Number(s.weight)>0&&Number(s.paid)>0&&Number(s.purchaseFx)>0)return {...defaults,...s}}catch{}return {...defaults}}
 let details=savedDetails(), gold=null, fx=null, ratesLoaded=false;
+const recentDate=d=>{
+ const time=Date.parse(d+'T00:00:00Z'),age=Date.now()-time;
+ return Number.isFinite(time)&&age>=-86400000&&age<=5*86400000;
+};
+async function fetchGold(){
+ try{
+  const response=await fetch('https://api.dharun.dev/v1/bullion',{cache:'no-store'});
+  if(!response.ok)throw Error('Gold provider unavailable');
+  const body=await response.json(),date=body.data?.date,rates={};
+  if(!recentDate(date))throw Error('Gold rate is stale');
+  for(const karat of [18,22,24]){
+   const row=body.data.rates?.find(x=>x.metal==='gold'&&x.karat===karat+'K'&&Number.isFinite(x.perGram)&&x.perGram>0);
+   if(row)rates[karat]=row.perGram;
+  }
+  if(!rates[22])throw Error('22K rate missing');
+  return {rates,date,sourceUrl:'https://api.dharun.dev/docs/bullion'};
+ }catch{
+  const response=await fetch('https://snapdata.dev/api/v1/gold/in/latest.json',{cache:'no-store'});
+  if(!response.ok)throw Error('Fallback gold provider unavailable');
+  const body=await response.json(),date=body.coverage?.to,rates={};
+  if(!recentDate(date))throw Error('Fallback gold rate is stale');
+  for(const karat of [18,22,24]){
+   const row=body.observations?.find(x=>x.instrument==='XAU.'+karat+'K'&&Number.isFinite(x.value)&&x.value>0);
+   if(row)rates[karat]=row.value;
+  }
+  if(!rates[22])throw Error('Fallback 22K rate missing');
+  return {rates,date,sourceUrl:'https://snapdata.dev/docs/'};
+ }
+}
 function showTrend(container,arrow,text,change,original,format){
  const direction=change>0?'gain':change<0?'loss':'flat';
  $(container).className='trend'+(container==='inr-trend'?' inr-trend':'')+' '+direction;
@@ -14,6 +43,7 @@ function showTrend(container,arrow,text,change,original,format){
 }
 function render(){
  const purity=Number(details.karat), rate=details.localRate===null?gold?.rates[purity]:Number(details.localRate), originalUsd=Number(details.paid)/Number(details.purchaseFx);
+ $('gold-source').href=gold?.sourceUrl||'https://api.dharun.dev/docs/bullion';
  $('rate-updated').textContent=ratesLoaded?'Rates updated: gold '+(details.localRate===null?(gold?.date?compactDate(gold.date):'unavailable'):'your quote')+' · FX '+(fx?.date?compactDate(fx.date):'unavailable'):'Checking rate dates…';
  $('name-title').textContent=details.name+"'s";$('coin-karat').textContent=purity+'K';
  $('coin-fact').textContent=Number(details.weight).toLocaleString('en-US',{maximumFractionDigits:3})+' g · '+purity+'K';
@@ -45,14 +75,10 @@ $('edit-form').addEventListener('submit',e=>{
 });
 async function loadRates(){
  const responses=await Promise.allSettled([
-  fetch('https://snapdata.dev/api/v1/gold/in/latest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('gold');return r.json()}),
+  fetchGold(),
   fetch('https://api.frankfurter.dev/v2/rate/usd/inr',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('fx');return r.json()})
  ]);
- if(responses[0].status==='fulfilled'){
-  const data=responses[0].value,rates={};
-  for(const karat of [18,22,24]){const row=data.observations?.find(x=>x.instrument==='XAU.'+karat+'K'&&Number.isFinite(x.value)&&x.value>0);if(row)rates[karat]=row.value}
-  if(rates[22])gold={rates,date:data.coverage?.to};
- }
+ if(responses[0].status==='fulfilled')gold=responses[0].value;
  if(responses[1].status==='fulfilled'){const d=responses[1].value;if(d.base==='USD'&&d.quote==='INR'&&Number.isFinite(d.rate)&&d.rate>0)fx={rate:d.rate,date:d.date}}
  ratesLoaded=true;
  render();
